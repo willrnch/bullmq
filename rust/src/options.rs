@@ -1,3 +1,4 @@
+use redis::TlsCertificates;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
@@ -77,6 +78,8 @@ pub struct RedisConnectionOptions {
     pub db: Option<u8>,
     /// Whether to connect over TLS (uses the `rediss://` scheme).
     pub tls: bool,
+    /// Structure to hold TLS certificates
+    pub tls_certs: Option<TlsCertificates>,
 }
 
 pub(crate) fn redact_url_userinfo(url: &str) -> String {
@@ -107,6 +110,7 @@ impl Default for RedisConnectionOptions {
             password: None,
             db: None,
             tls: false,
+            tls_certs: None,
         }
     }
 }

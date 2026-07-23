@@ -28,7 +28,12 @@ impl RedisConnection {
     /// Create a new connection from options.
     pub async fn new(opts: &RedisConnectionOptions) -> Result<Self, Error> {
         let url = opts.effective_url();
-        let client = Client::open(url.as_str())?;
+
+        let client = match &opts.tls_certs {
+            Some(tls_certs) => Client::build_with_tls(url.as_str(), tls_certs.clone())?,
+            None => Client::open(url.as_str())?,
+        };
+
         let scripts = ScriptRegistry::new();
         let mut conn = client.get_multiplexed_async_connection().await?;
         scripts.load_all(&mut conn).await?;
