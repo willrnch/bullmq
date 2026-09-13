@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use redis::aio::ConnectionManagerConfig;
 use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
 use tokio::sync::{mpsc, Mutex};
@@ -496,7 +497,24 @@ impl QueueEvents {
         closing: Arc<AtomicBool>,
         tx: mpsc::UnboundedSender<QueueEventEntry>,
     ) {
-        let mut redis_conn = match conn.dedicated_connection().await {
+        // `XREAD BLOCK` tells the *server* to block for up to `blocking_timeout`
+        // ms waiting for new entries. redis-rs separately applies a 500ms
+        // *client-side* response timeout to every connection by default
+        // (https://github.com/redis-rs/redis-rs/blob/2a29a8fdec37ba5858f7681639b21617e7f824e1/redis/src/client.rs#L180),
+        // a fixed constant unrelated to `blocking_timeout`. `blocking_timeout`
+        // defaults to 5000ms here, and any value above ~500ms hits the same
+        // problem: the client gives up on every idle XREAD well before the
+        // server would have replied, abandoning the read and surfacing a
+        // spurious "timed out" `QueueEvent::Error` even though nothing is
+        // wrong with the connection. Disabling the client-side timeout below
+        // removes the dependency on that relationship entirely, regardless of
+        // what `blocking_timeout` is set to.
+        let config = ConnectionManagerConfig::new().set_response_timeout(None);
+        let mut redis_conn = match conn
+            .client()
+            .get_connection_manager_with_config(config)
+            .await
+        {
             Ok(c) => c,
             Err(e) => {
                 let _ = tx.send(QueueEventEntry {

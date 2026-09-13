@@ -959,3 +959,49 @@ async fn test_event_entry_exposes_id_and_job_id() {
     events.close().await;
     cleanup_queue(&queue).await;
 }
+
+/// Regression test: the consumer's dedicated connection must not apply
+/// redis-rs's default 500ms client-side response timeout to its blocking
+/// `XREAD`. `blocking_timeout` here (2000ms) is well above that default; if
+/// the client-side timeout were still active, it would fire first on every
+/// idle cycle and surface as a spurious `QueueEvent::Error { message: "timed
+/// out" }`, even though nothing is actually wrong with the connection. On a
+/// queue that never receives anything, `next_event()` must therefore stay
+/// silent for the whole watch window instead of producing that error.
+#[tokio::test]
+async fn test_idle_listener_does_not_emit_spurious_timeout_errors() {
+    let name = test_queue_name();
+    let queue = Queue::with_options(
+        &name,
+        QueueOptions {
+            connection: test_connection(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let events = QueueEvents::with_options(
+        &name,
+        QueueEventsOptions {
+            connection: test_connection(),
+            blocking_timeout: 2000,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Nothing is ever added to this queue, so any event at all here would be
+    // spurious. 3s comfortably spans multiple 500ms cycles of the bug this
+    // guards against.
+    let result = tokio::time::timeout(Duration::from_secs(3), events.next_event()).await;
+    assert!(
+        result.is_err(),
+        "expected no events on an idle queue, got: {:?}",
+        result.ok().flatten().map(|entry| entry.event)
+    );
+
+    events.close().await;
+    cleanup_queue(&queue).await;
+}

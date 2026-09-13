@@ -81,7 +81,7 @@ use bullmq::{QueueEvents, QueueEventsOptions, QueueEvent};
 
 #[tokio::main]
 async fn main() -> bullmq::Result<()> {
-    let events = QueueEvents::new("my-queue", QueueEventsOptions::default()).await?;
+    let events = QueueEvents::with_options("my-queue", QueueEventsOptions::default()).await?;
 
     while let Some(entry) = events.next_event().await {
         match entry.event {
