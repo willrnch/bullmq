@@ -1,5 +1,28 @@
-use redis::aio::MultiplexedConnection;
-use redis::{AsyncConnectionConfig, Client, ClientTlsConfig, TlsCertificates};
+//! Redis connection management and reconnection behavior.
+//!
+//! # Reconnection attempts
+//!
+//! On a connection error, `ConnectionManager` retries up to 6 times (its
+//! default `number_of_retries`) with exponential backoff starting at 100ms
+//! and doubling each step (nominally 100, 200, 400, 800, 1600, 3200ms),
+//! plus up to 100% jitter added on top of each step. Worst case, that one
+//! attempt sequence can span roughly 12.6s before giving up.
+//!
+//! "Giving up" is **not permanent**. It only means the specific caller(s)
+//! awaiting that particular attempt sequence get an `Err` back. The next
+//! command issued on the same connection, from anywhere, since clones of a
+//! `ConnectionManager` share the same underlying reconnect state, starts a
+//! brand new 6-attempt sequence from scratch. Every long-lived loop in this
+//! crate (the worker's main driver, its stalled-check and lock-renewal
+//! tasks, `QueueEvents::consume`) keeps calling in on a timer regardless of
+//! the last result, so in practice an outage of *any* length is eventually
+//! recovered from automatically. There is no ceiling on total retries, only
+//! on how long one sequence tries before reporting failure to its caller.
+
+use redis::{
+    aio::{ConnectionManager, ConnectionManagerConfig},
+    Client, ClientTlsConfig, TlsCertificates,
+};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::debug;
@@ -52,7 +75,7 @@ pub struct RedisConnection {
 
 struct Inner {
     client: Client,
-    conn: MultiplexedConnection,
+    conn: ConnectionManager,
     scripts: ScriptRegistry,
 }
 
@@ -62,7 +85,7 @@ impl RedisConnection {
         let url = opts.effective_url();
         let client = build_client(opts, &url)?;
         let scripts = ScriptRegistry::new();
-        let conn = client.get_multiplexed_async_connection().await?;
+        let conn = client.get_connection_manager().await?;
 
         let inner = Arc::new(Inner {
             client,
@@ -76,8 +99,8 @@ impl RedisConnection {
         Ok(Self { inner })
     }
 
-    /// Get a clone of the multiplexed connection for concurrent use.
-    pub fn conn(&self) -> MultiplexedConnection {
+    /// Get a clone of the connection manager for concurrent use.
+    pub fn conn(&self) -> ConnectionManager {
         self.inner.conn.clone()
     }
 
@@ -103,9 +126,9 @@ impl RedisConnection {
         &self.inner.client
     }
 
-    /// Create a new dedicated connection (e.g., for blocking operations).
-    pub async fn dedicated_connection(&self) -> Result<MultiplexedConnection, Error> {
-        Ok(self.inner.client.get_multiplexed_async_connection().await?)
+    /// Create a new connection manager (e.g., for blocking operations).
+    pub async fn dedicated_connection(&self) -> Result<ConnectionManager, Error> {
+        Ok(self.inner.client.get_connection_manager().await?)
     }
 
     /// Ping the server to verify connectivity.
@@ -132,7 +155,7 @@ pub struct BlockingRedisConnection {
 }
 
 struct BlockingInner {
-    conn: Mutex<MultiplexedConnection>,
+    conn: Mutex<ConnectionManager>,
 }
 
 impl BlockingRedisConnection {
@@ -154,10 +177,8 @@ impl BlockingRedisConnection {
     /// worker, whose stuck-connection watchdog fires at `blockTimeout + 1s`,
     /// deliberately longer than the block rather than shorter.
     pub async fn new(client: &Client) -> Result<Self, Error> {
-        let config = AsyncConnectionConfig::new().set_response_timeout(None);
-        let conn = client
-            .get_multiplexed_async_connection_with_config(&config)
-            .await?;
+        let config = ConnectionManagerConfig::new().set_response_timeout(None);
+        let conn = client.get_connection_manager_with_config(config).await?;
         Ok(Self {
             inner: Arc::new(BlockingInner {
                 conn: Mutex::new(conn),
@@ -166,7 +187,7 @@ impl BlockingRedisConnection {
     }
 
     /// Get a mutable reference to the connection.
-    pub async fn conn(&self) -> tokio::sync::MutexGuard<'_, MultiplexedConnection> {
+    pub async fn conn(&self) -> tokio::sync::MutexGuard<'_, ConnectionManager> {
         self.inner.conn.lock().await
     }
 

@@ -3005,7 +3005,7 @@ async fn test_job_retry_on_failed_scheduler_job_no_duplicate() {
     // First get the job ID from the failed set
     let mut conn = redis::Client::open(conn_opts.url.as_str())
         .unwrap()
-        .get_multiplexed_async_connection()
+        .get_connection_manager()
         .await
         .unwrap();
     let failed_ids: Vec<String> = redis::cmd("ZRANGE")

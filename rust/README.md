@@ -103,6 +103,13 @@ async fn main() -> bullmq::Result<()> {
 }
 ```
 
+## Connection resilience
+
+Every Redis connection in this crate, for `Queue`, `Worker`, and `QueueEvents`
+alike, is a [`redis::aio::ConnectionManager`](https://docs.rs/redis/latest/redis/aio/struct.ConnectionManager.html),
+which reconnects automatically on connection loss. You don't need to detect a
+dropped connection or rebuild a client yourself.
+
 ## Requirements
 
 - Rust 1.85+

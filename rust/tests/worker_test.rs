@@ -5139,7 +5139,7 @@ async fn test_token_deleted_after_move_to_delayed() {
     // After completion, lock should be gone
     let lock_key = format!("bull:{}:{}:lock", name, job_id);
     let client = redis::Client::open("redis://127.0.0.1:6379").unwrap();
-    let mut redis_conn = client.get_multiplexed_async_connection().await.unwrap();
+    let mut redis_conn = client.get_connection_manager().await.unwrap();
     let lock_val: Option<String> = redis::cmd("GET")
         .arg(&lock_key)
         .query_async(&mut redis_conn)
